@@ -2,6 +2,7 @@ export const dynamic = 'force-dynamic'
 
 import { createServiceClient } from '@/lib/supabase/server'
 import Link from 'next/link'
+import { PeriodTabs } from '@/components/PeriodTabs'
 
 function fmt(n: number): string {
   if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k'
@@ -33,7 +34,16 @@ function invoiceBadge(status: string | null, dueDate: string | null) {
   )
 }
 
-export default async function ClientsPage() {
+type Period = '7d' | '30d' | 'all'
+
+export default async function ClientsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ period?: string }>
+}) {
+  const { period: rawPeriod } = await searchParams
+  const period: Period = (rawPeriod === '7d' || rawPeriod === 'all') ? rawPeriod : '30d'
+
   const supabase = createServiceClient()
 
   const [{ data: clients }, { data: statsRows }, { data: invoices }] = await Promise.all([
@@ -56,29 +66,37 @@ export default async function ClientsPage() {
     clients.map(c => [c.id, invoices?.find(i => i.client_id === c.id) ?? null])
   )
 
+  // Pick which columns to show based on period
+  const periodLabel = period === '7d' ? '7 Days' : period === '30d' ? '30 Days' : 'All Time'
+
+  type StatRow = NonNullable<typeof statsRows>[number]
+  function getStats(s: StatRow | undefined) {
+    if (!s) return { contacted: null, replied: null, positive: null, sent: null }
+    if (period === '7d') return { contacted: s.contacted_7d, replied: s.replied_7d, positive: s.positive_7d, sent: s.sent_7d }
+    if (period === 'all') return { contacted: s.contacted_all, replied: s.replied_all, positive: s.positive_all, sent: s.sent_all }
+    return { contacted: s.contacted_30d, replied: s.replied_30d, positive: s.positive_30d, sent: s.sent_30d }
+  }
+
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
-        <h1 className="text-xl font-semibold">Clients</h1>
-        <span className="text-sm text-gray-500">{clients.length} clients</span>
+        <div className="flex items-center gap-4">
+          <h1 className="text-xl font-semibold">Clients</h1>
+          <span className="text-sm text-gray-500">{clients.length} clients</span>
+        </div>
+        <PeriodTabs current={period} basePath="/clients" />
       </div>
 
       <div className="space-y-3">
         {clients.map(client => {
           const s = statsMap[client.id]
           const inv = invoiceMap[client.id]
+          const { contacted, replied, positive, sent } = getStats(s)
 
-          // Reply rates
-          const replyRateContacted7d = s ? pct(s.replied_7d, s.contacted_7d) : '—'
-          const replyRateSent7d = s ? pct(s.replied_7d, s.sent_7d) : '—'
-          const replyRateContacted30d = s ? pct(s.replied_30d, s.contacted_30d) : '—'
-          const replyRateSent30d = s ? pct(s.replied_30d, s.sent_30d) : '—'
-
-          // Positive ratio = positive / replied (all time)
+          const replyRateContacted = s && contacted != null ? pct(replied!, contacted) : '—'
+          const replyRateSent = s && sent != null ? pct(replied!, sent) : '—'
           const positiveRatio = s ? pct(s.positive_all, s.replied_all) : '—'
-
-          // Positive rate = positive / contacted (all time)
-          const positiveRate = s ? pct(s.positive_all, s.contacted_all) : '—'
+          const positiveRate = s && contacted != null ? pct(positive!, contacted) : '—'
 
           return (
             <div key={client.id} className="rounded-lg border border-gray-800 bg-gray-900/40 overflow-hidden">
@@ -92,9 +110,8 @@ export default async function ClientsPage() {
                     {client.name}
                   </Link>
                   <Link href={`/clients/${client.id}`} className="text-xs text-gray-500 hover:text-gray-300 transition-colors">
-                    Leads ↗
+                    Campaigns ↗
                   </Link>
-                  <span className="text-xs text-gray-600">History</span>
                 </div>
                 <div className="flex items-center gap-2">
                   {invoiceBadge(inv?.status ?? null, inv?.due_date ?? null)}
@@ -109,45 +126,46 @@ export default async function ClientsPage() {
                     {s ? fmt(s.leads_remaining) : '—'}
                     <span className="text-gray-500 font-normal text-sm ml-1">({s ? fmt(s.total_leads) : '—'})</span>
                   </div>
-                  <div className="text-xs text-gray-500 mt-0.5">Leads Remaining (Total)</div>
+                  <div className="text-xs text-gray-500 mt-0.5">Remaining (Total)</div>
                 </div>
 
-                {/* Contacted 7d / 30d / All */}
+                {/* Contacted */}
                 <div className="px-4 py-3">
                   <div className="text-base font-semibold text-white">
-                    {s ? `${fmt(s.contacted_7d)} / ${fmt(s.contacted_30d)} / ${fmt(s.contacted_all)}` : '—'}
+                    {contacted != null ? fmt(contacted) : '—'}
                   </div>
-                  <div className="text-xs text-gray-500 mt-0.5">Contacted 7d / 30d / All</div>
+                  <div className="text-xs text-gray-500 mt-0.5">Contacted ({periodLabel})</div>
                 </div>
 
                 {/* Reply Rates */}
                 <div className="px-4 py-3">
                   <div className="text-base font-semibold">
-                    <span className="text-green-400">{replyRateContacted7d}</span>
+                    <span className="text-green-400">{replyRateContacted}</span>
                     <span className="text-gray-600 mx-1">/</span>
-                    <span className="text-purple-400">{replyRateSent7d}</span>
+                    <span className="text-purple-400">{replyRateSent}</span>
                   </div>
-                  <div className="text-xs text-gray-500 mt-0.5">Reply Rates (contacted / sent)</div>
+                  <div className="text-xs text-gray-500 mt-0.5">Reply (contacted / sent)</div>
                 </div>
 
-                {/* Positive Ratio */}
+                {/* Positive Ratio (all time) */}
                 <div className="px-4 py-3">
                   <div className="text-base font-semibold text-white">{positiveRatio}</div>
-                  <div className="text-xs text-gray-500 mt-0.5">Positive Ratio</div>
+                  <div className="text-xs text-gray-500 mt-0.5">Pos. Ratio (all time)</div>
                 </div>
 
                 {/* Positive Rate */}
                 <div className="px-4 py-3">
                   <div className="text-base font-semibold text-pink-400">{positiveRate}</div>
-                  <div className="text-xs text-gray-500 mt-0.5">Positive Rate</div>
+                  <div className="text-xs text-gray-500 mt-0.5">Positive Rate ({periodLabel})</div>
                 </div>
 
-                {/* Positive 7d / 30d / All */}
+                {/* Positive count */}
                 <div className="px-4 py-3">
                   <div className="text-base font-semibold text-white">
-                    {s ? `${s.positive_7d} / ${fmt(s.positive_30d)} / ${fmt(s.positive_all)}` : '—'}
+                    {positive != null ? positive : '—'}
+                    <span className="text-gray-500 font-normal text-sm ml-1">({s ? fmt(s.positive_all) : '—'})</span>
                   </div>
-                  <div className="text-xs text-gray-500 mt-0.5">Positive 7d / 30d / All</div>
+                  <div className="text-xs text-gray-500 mt-0.5">Positive ({periodLabel} / All)</div>
                 </div>
               </div>
             </div>
